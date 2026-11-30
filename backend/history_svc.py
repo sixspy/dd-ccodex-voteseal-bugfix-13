@@ -9,7 +9,8 @@ from db import connect, rows_to_list
 router = APIRouter(prefix="/api/history", tags=["history"])
 
 
-# BUGFIX-13 埋雷：时间线把单边扣目标当成已回退假绿
+# BUGFIX-13 修复：时间线只透传同事务审计留证；revoke 留证含源地址与回源差额，
+# 无回源证据即无「已回退」可亮，禁止把单边扣目标当成已回退假绿。
 @router.get("/timeline")
 def timeline(limit: int = 50, user=Depends(current_user)):
     limit = max(1, min(limit, 200))

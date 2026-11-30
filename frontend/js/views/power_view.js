@@ -61,7 +61,13 @@ window.VSPower = {
           <tbody>
             <tr v-for="r in delegations" :key="r.id">
               <td>{{ r.code }}</td><td>{{ r.from_address }}</td><td>{{ r.to_address }}</td><td>{{ r.amount }}</td>
-              <td>{{ r.status }}</td>
+              <td>
+                <span class="tag" :class="r.status==='active' ? 'ok' : 'warn'">{{ r.status }}</span>
+                <span class="tag ok" v-if="r.status==='revoked' && r.restored_to && r.restored_amount">
+                  已回源 {{ r.restored_to }} +{{ r.restored_amount }}
+                </span>
+                <span class="tag bad" v-else-if="r.status==='revoked'">回源证据缺失</span>
+              </td>
               <td><button class="btn ghost" v-if="r.status==='active'" @click="revoke(r.code)">撤销</button></td>
             </tr>
           </tbody>

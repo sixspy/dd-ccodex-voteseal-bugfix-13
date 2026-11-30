@@ -87,8 +87,8 @@ def freeze_snapshot(snapshot_id: int, user=Depends(require_roles("admin"))):
             audit(conn, user["username"], "snapshot.freeze", snap["code"], "正式冻结")
             conn.commit()
         finally:
+            # 只释放争用锁；异常路径由 with 连接边界整笔回滚，禁止兜底 commit
             release(conn, key, user["username"])
-            conn.commit()
         return get_snapshot(snapshot_id, user)
 
 

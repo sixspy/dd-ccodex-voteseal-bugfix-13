@@ -25,12 +25,21 @@ def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
     if existing and existing["holder"] != holder:
         return False
     if existing:
+        # 同持锁人重入，视为已持有，不重复插入
         return True
-    conn.execute(
-        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+    # 争用单写：resource_key 有 UNIQUE 约束，INSERT OR IGNORE 靠库级原子性
+    # 消解「先 SELECT 后 INSERT」竞态；并发败方写入被忽略，重查确认持锁人后返回 False
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO resource_locks(resource_key,holder,reason,created_at) "
+        "VALUES(?,?,?,?)",
         (resource_key, holder, reason, time.time()),
     )
-    return True
+    if cur.rowcount == 1:
+        return True
+    winner = conn.execute(
+        "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
+    ).fetchone()
+    return bool(winner and winner["holder"] == holder)
 
 
 def release(conn, resource_key: str, holder: str | None = None) -> None:

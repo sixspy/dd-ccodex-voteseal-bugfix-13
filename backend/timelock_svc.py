@@ -66,8 +66,8 @@ def enqueue(body: QueueIn, user=Depends(require_roles("admin", "delegate"))):
             conn.commit()
             qid = cur.lastrowid
         finally:
+            # 只释放争用锁；异常路径由 with 连接边界整笔回滚，禁止兜底 commit
             release(conn, key, user["username"])
-            conn.commit()
         return get_queue(qid, user)
 
 

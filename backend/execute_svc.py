@@ -78,8 +78,8 @@ def execute(body: ExecuteIn, user=Depends(require_roles("admin", "delegate"))):
             conn.commit()
             rid = cur.lastrowid
         finally:
+            # 只释放争用锁；异常路径由 with 连接边界整笔回滚，禁止兜底 commit
             release(conn, key, user["username"])
-            conn.commit()
         return row_to_dict(
             conn.execute("SELECT * FROM execution_receipts WHERE id=?", (rid,)).fetchone()
         )

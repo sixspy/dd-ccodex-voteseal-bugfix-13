@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from auth import current_user, require_roles
 from db import audit, connect, row_to_dict, rows_to_list
+from locks import release, try_acquire
 
 router = APIRouter(prefix="/api/power", tags=["power"])
 
@@ -100,28 +101,60 @@ def create_delegation(body: DelegationIn, user=Depends(require_roles("admin", "d
 
 @router.post("/delegations/{code}/revoke")
 def revoke_delegation(code: str, user=Depends(require_roles("admin", "delegate"))):
+    # 撤销回源互斥：同一委托单的并发撤销争用单写，败方零正式
+    key = f"delegation-revoke:{code}"
     with connect() as conn:
-        row = conn.execute("SELECT * FROM delegations WHERE code=?", (code,)).fetchone()
-        if not row:
-            raise HTTPException(404, "委托单不存在")
-        if row["status"] != "active":
-            raise HTTPException(409, "委托单不可撤销")
-        src = conn.execute("SELECT * FROM delegates WHERE address=?", (row["from_address"],)).fetchone()
-        dst = conn.execute("SELECT * FROM delegates WHERE address=?", (row["to_address"],)).fetchone()
-        if not src or not dst:
-            raise HTTPException(409, "委托地址缺失")
-        if dst["voting_power"] < row["amount"]:
-            raise HTTPException(409, "接收方算力不足以回退")
-        conn.execute(
-            "UPDATE delegates SET voting_power=voting_power-? WHERE id=?",
-            (row["amount"], dst["id"]),
+        if not try_acquire(conn, key, user["username"], "revoke-delegation"):
+            raise HTTPException(409, "撤销争用中")
+        try:
+            row = conn.execute(
+                "SELECT * FROM delegations WHERE code=?", (code,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "委托单不存在")
+            if row["status"] != "active":
+                raise HTTPException(409, "委托单不可撤销")
+            src = conn.execute(
+                "SELECT * FROM delegates WHERE address=?", (row["from_address"],)
+            ).fetchone()
+            dst = conn.execute(
+                "SELECT * FROM delegates WHERE address=?", (row["to_address"],)
+            ).fetchone()
+            if not src or not dst:
+                raise HTTPException(409, "委托地址缺失")
+            if dst["voting_power"] < row["amount"]:
+                raise HTTPException(409, "接收方算力不足以回退")
+            now = time.time()
+            # 甲路径（回源修复正确性口径，锁死）：目标减、源加、委托置 revoked、
+            # 回源证据、审计留证在同一事务双写；任一写边失败整笔回滚，
+            # 委托正式仍 active，双边算力正式零改。不引入影子区（乙路径）。
+            conn.execute(
+                "UPDATE delegates SET voting_power=voting_power-? WHERE id=?",
+                (row["amount"], dst["id"]),
+            )
+            conn.execute(
+                "UPDATE delegates SET voting_power=voting_power+? WHERE id=?",
+                (row["amount"], src["id"]),
+            )
+            conn.execute(
+                "UPDATE delegations SET status='revoked', restored_to=?, "
+                "restored_amount=?, restored_at=? WHERE id=?",
+                (row["from_address"], row["amount"], now, row["id"]),
+            )
+            audit(
+                conn,
+                user["username"],
+                "delegation.revoke",
+                code,
+                f"撤销委托回源：源={row['from_address']} 差额={row['amount']}",
+            )
+            conn.commit()
+        finally:
+            # 只释放争用锁；绝不在此 commit —— 异常路径须由 with 连接边界
+            # 整笔回滚，任何兜底 commit 都会把待回滚的单边写强制落正式区
+            release(conn, key, user["username"])
+        result = row_to_dict(
+            conn.execute("SELECT * FROM delegations WHERE code=?", (code,)).fetchone()
         )
-        # BUGFIX-13 埋雷：revoke 跳过源 voting_power 加回
-        # conn.execute(
-        #     "UPDATE delegates SET voting_power=voting_power+? WHERE id=?",
-        #     (row["amount"], src["id"]),
-        # )
-        conn.execute("UPDATE delegations SET status='revoked' WHERE id=?", (row["id"],))
-        audit(conn, user["username"], "delegation.revoke", code, "撤销委托")
-        conn.commit()
-        return row_to_dict(conn.execute("SELECT * FROM delegations WHERE code=?", (code,)).fetchone())
+        result["source_restored"] = True
+        return result

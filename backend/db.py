@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS delegations(
   amount REAL NOT NULL,
   status TEXT NOT NULL,
   created_at REAL NOT NULL,
+  restored_to TEXT,
+  restored_amount REAL,
+  restored_at REAL,
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS power_snapshots(
@@ -340,9 +343,24 @@ def seed(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """BUGFIX-13：旧库 delegations 补回源证据三列，幂等。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(delegations)").fetchall()}
+    add_cols = (
+        ("restored_to", "TEXT"),
+        ("restored_amount", "REAL"),
+        ("restored_at", "REAL"),
+    )
+    for name, decl in add_cols:
+        if name not in cols:
+            conn.execute(f"ALTER TABLE delegations ADD COLUMN {name} {decl}")
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+        conn.commit()
         seed(conn)
 
 
